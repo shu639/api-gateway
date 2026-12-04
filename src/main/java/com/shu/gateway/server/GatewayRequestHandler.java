@@ -6,6 +6,8 @@ import static io.netty.handler.codec.http.HttpVersion.HTTP_1_1;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -23,6 +25,9 @@ import com.shu.gateway.proxy.ProxyRequestFactory;
 import com.shu.gateway.proxy.ProxyResponse;
 import com.shu.gateway.proxy.UpstreamClient;
 import com.shu.gateway.proxy.UpstreamException;
+import com.shu.gateway.ratelimit.RateLimitResult;
+import com.shu.gateway.ratelimit.RateLimitService;
+import com.shu.gateway.ratelimit.RateLimitUnavailableException;
 import com.shu.gateway.router.RouteDefinition;
 import com.shu.gateway.router.RouteMatcher;
 import com.shu.gateway.router.RouteRegistry;
@@ -60,6 +65,7 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
     private final ProxyRequestFactory proxyRequestFactory;
     private final UpstreamClient upstreamClient;
     private final ApiKeyService apiKeyService;
+    private final RateLimitService rateLimitService;
     private final Instant startedAt = Instant.now();
 
     public GatewayRequestHandler(GatewayProperties properties,
@@ -68,7 +74,8 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                                  UpstreamLoadBalancer loadBalancer,
                                  ProxyRequestFactory proxyRequestFactory,
                                  UpstreamClient upstreamClient,
-                                 ApiKeyService apiKeyService) {
+                                 ApiKeyService apiKeyService,
+                                 RateLimitService rateLimitService) {
         this.properties = properties;
         this.routeRegistry = routeRegistry;
         this.routeMatcher = routeMatcher;
@@ -76,6 +83,7 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
         this.proxyRequestFactory = proxyRequestFactory;
         this.upstreamClient = upstreamClient;
         this.apiKeyService = apiKeyService;
+        this.rateLimitService = rateLimitService;
     }
 
     @Override
@@ -84,6 +92,8 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                 ctx, request, properties.getProxy().isTrustForwardedHeaders());
         MDC.put(TRACE_ID_KEY, context.traceId());
         try {
+            boolean keepAlive = HttpUtil.isKeepAlive(request);
+
             if ("/__health".equals(context.path())) {
                 writeJson(ctx, request, HttpResponseStatus.OK,
                         new HealthResponse("UP", SERVICE_NAME, startedAt,
@@ -94,7 +104,7 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
             if ("/__ready".equals(context.path())) {
                 if (!routeRegistry.isLoaded()) {
                     ErrorResponseWriter.write(ctx, ErrorCode.GATEWAY_NOT_READY,
-                            context.traceId(), HttpUtil.isKeepAlive(request));
+                            context.traceId(), keepAlive);
                     return;
                 }
                 writeJson(ctx, request, HttpResponseStatus.OK,
@@ -106,7 +116,7 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                     context.path(), context.method(), routeRegistry.snapshot());
             if (matched.isEmpty()) {
                 ErrorResponseWriter.write(ctx, ErrorCode.ROUTE_NOT_FOUND,
-                        context.traceId(), HttpUtil.isKeepAlive(request));
+                        context.traceId(), keepAlive);
                 return;
             }
 
@@ -117,28 +127,48 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                 AuthResult authResult = apiKeyService.authenticate(plaintextKey);
                 if (!authResult.authenticated()) {
                     ErrorResponseWriter.write(ctx, authResult.errorCode(),
-                            context.traceId(), HttpUtil.isKeepAlive(request));
+                            context.traceId(), keepAlive);
                     return;
                 }
                 principal = authResult.principal();
                 log.debug("Authenticated API key {} for route {}", principal.id(), route.id());
             }
 
-            Optional<Upstream> selected = loadBalancer.select(route);
-            if (selected.isEmpty()) {
-                ErrorResponseWriter.write(ctx, ErrorCode.UPSTREAM_ERROR,
-                        context.traceId(), HttpUtil.isKeepAlive(request));
+            RateLimitResult rateLimit;
+            try {
+                rateLimit = rateLimitService.check(route, principal, context.clientIp());
+            } catch (RateLimitUnavailableException e) {
+                log.warn("Rate limiter unavailable [{}]: {}", context.traceId(), e.getMessage());
+                ErrorResponseWriter.write(ctx, ErrorCode.GATEWAY_OVERLOADED,
+                        context.traceId(), keepAlive);
+                return;
+            }
+            if (rateLimit.limited() && !rateLimit.allowed()) {
+                Map<String, String> headers = new LinkedHashMap<>();
+                headers.put("X-RateLimit-Limit", String.valueOf(rateLimit.limit()));
+                headers.put("X-RateLimit-Remaining", "0");
+                headers.put("Retry-After", String.valueOf(
+                        Math.max(1, (rateLimit.retryAfterMs() + 999) / 1000)));
+                ErrorResponseWriter.write(ctx, ErrorCode.RATE_LIMITED,
+                        context.traceId(), keepAlive, headers);
                 return;
             }
 
-            boolean keepAlive = HttpUtil.isKeepAlive(request);
+            Optional<Upstream> selected = loadBalancer.select(route);
+            if (selected.isEmpty()) {
+                ErrorResponseWriter.write(ctx, ErrorCode.UPSTREAM_ERROR,
+                        context.traceId(), keepAlive);
+                return;
+            }
+
             ProxyRequest proxyRequest = proxyRequestFactory.create(
                     context, request, route, selected.get());
             boolean retryAllowed = properties.getProxy().isRetryEnabled()
                     && route.retryCount() > 0
                     && isIdempotent(context.method());
 
-            forwardWithRetry(ctx, context, route, keepAlive, proxyRequest, 1, retryAllowed);
+            forwardWithRetry(ctx, context, route, keepAlive,
+                    proxyRequest, 1, retryAllowed, rateLimit);
         } catch (RuntimeException e) {
             log.warn("Gateway request failed [{}]: {}", context.traceId(), e.getMessage());
             ErrorResponseWriter.write(ctx, ErrorCode.INTERNAL_ERROR,
@@ -154,10 +184,11 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                                   boolean keepAlive,
                                   ProxyRequest currentRequest,
                                   int attempt,
-                                  boolean retryAllowed) {
+                                  boolean retryAllowed,
+                                  RateLimitResult rateLimit) {
         upstreamClient.forward(currentRequest).whenComplete((response, error) -> {
             if (error == null) {
-                writeProxyResponse(ctx, context, route, response, keepAlive);
+                writeProxyResponse(ctx, context, route, response, keepAlive, rateLimit);
                 return;
             }
 
@@ -173,7 +204,7 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                     log.debug("Retrying upstream request [{}] attempt {}",
                             context.traceId(), attempt + 1);
                     forwardWithRetry(ctx, context, route, keepAlive,
-                            retryRequest, attempt + 1, true);
+                            retryRequest, attempt + 1, true, rateLimit);
                     return;
                 }
             }
@@ -205,7 +236,8 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                                     RequestContext context,
                                     RouteDefinition route,
                                     ProxyResponse response,
-                                    boolean keepAlive) {
+                                    boolean keepAlive,
+                                    RateLimitResult rateLimit) {
         if (!ctx.channel().isActive()) {
             return;
         }
@@ -230,6 +262,12 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
         nettyResponse.headers().set("X-Request-Id", context.traceId());
         nettyResponse.headers().set("X-Gateway-Route",
                 route.id() == null ? "-" : route.id().toString());
+        if (rateLimit.limited()) {
+            nettyResponse.headers().set("X-RateLimit-Limit",
+                    String.valueOf(rateLimit.limit()));
+            nettyResponse.headers().set("X-RateLimit-Remaining",
+                    String.valueOf(rateLimit.remaining()));
+        }
 
         HttpUtil.setKeepAlive(nettyResponse, keepAlive);
         ChannelFuture future = ctx.writeAndFlush(nettyResponse);
