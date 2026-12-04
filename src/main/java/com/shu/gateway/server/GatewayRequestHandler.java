@@ -10,6 +10,9 @@ import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 
+import com.shu.gateway.auth.ApiKeyPrincipal;
+import com.shu.gateway.auth.ApiKeyService;
+import com.shu.gateway.auth.AuthResult;
 import com.shu.gateway.common.ErrorCode;
 import com.shu.gateway.common.JsonUtils;
 import com.shu.gateway.common.RequestIds;
@@ -56,6 +59,7 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
     private final UpstreamLoadBalancer loadBalancer;
     private final ProxyRequestFactory proxyRequestFactory;
     private final UpstreamClient upstreamClient;
+    private final ApiKeyService apiKeyService;
     private final Instant startedAt = Instant.now();
 
     public GatewayRequestHandler(GatewayProperties properties,
@@ -63,13 +67,15 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                                  RouteMatcher routeMatcher,
                                  UpstreamLoadBalancer loadBalancer,
                                  ProxyRequestFactory proxyRequestFactory,
-                                 UpstreamClient upstreamClient) {
+                                 UpstreamClient upstreamClient,
+                                 ApiKeyService apiKeyService) {
         this.properties = properties;
         this.routeRegistry = routeRegistry;
         this.routeMatcher = routeMatcher;
         this.loadBalancer = loadBalancer;
         this.proxyRequestFactory = proxyRequestFactory;
         this.upstreamClient = upstreamClient;
+        this.apiKeyService = apiKeyService;
     }
 
     @Override
@@ -105,6 +111,19 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
             }
 
             RouteDefinition route = matched.get();
+            ApiKeyPrincipal principal = null;
+            if (route.authRequired()) {
+                String plaintextKey = request.headers().get(properties.getAuth().getHeader());
+                AuthResult authResult = apiKeyService.authenticate(plaintextKey);
+                if (!authResult.authenticated()) {
+                    ErrorResponseWriter.write(ctx, authResult.errorCode(),
+                            context.traceId(), HttpUtil.isKeepAlive(request));
+                    return;
+                }
+                principal = authResult.principal();
+                log.debug("Authenticated API key {} for route {}", principal.id(), route.id());
+            }
+
             Optional<Upstream> selected = loadBalancer.select(route);
             if (selected.isEmpty()) {
                 ErrorResponseWriter.write(ctx, ErrorCode.UPSTREAM_ERROR,
