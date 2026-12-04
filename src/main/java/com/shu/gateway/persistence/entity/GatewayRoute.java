@@ -3,6 +3,7 @@ package com.shu.gateway.persistence.entity;
 import java.time.LocalDateTime;
 
 import com.baomidou.mybatisplus.annotation.FieldFill;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -19,7 +20,10 @@ public class GatewayRoute {
     private String name;
     private String pathPattern;
     private String httpMethod;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String stripPrefix;
+
     private Boolean authRequired;
     private Integer timeoutMs;
     private Integer retryCount;

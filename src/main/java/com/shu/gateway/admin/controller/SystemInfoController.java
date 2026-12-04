@@ -2,6 +2,7 @@ package com.shu.gateway.admin.controller;
 
 import java.time.Instant;
 
+import com.shu.gateway.common.ApiResponse;
 import org.springframework.core.env.Environment;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,13 +20,13 @@ public class SystemInfoController {
     }
 
     @GetMapping("/info")
-    public SystemInfo info() {
-        return new SystemInfo(
+    public ApiResponse<SystemInfo> info() {
+        return ApiResponse.ok(new SystemInfo(
                 environment.getProperty("spring.application.name", "api-gateway"),
                 environment.getProperty("gateway.port", "8080"),
                 environment.getProperty("server.port", "8081"),
                 Runtime.version().toString(),
-                startedAt);
+                startedAt));
     }
 
     public record SystemInfo(
