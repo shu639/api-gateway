@@ -92,3 +92,13 @@ jobs:
       - name: Type check and build
         working-directory: admin-ui
         run: npm run build
+
+  docker:
+    name: Docker image build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [backend-unit]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t api-gateway:ci .

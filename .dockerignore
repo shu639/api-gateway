@@ -1,0 +1,12 @@
+.git
+.gitignore
+.idea
+.vscode
+target
+admin-ui/node_modules
+admin-ui/dist
+src/main/resources/static/admin
+logs
+*.log
+.env
+application-local.yml
