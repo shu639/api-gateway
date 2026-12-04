@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 public class ApiKeyService {
 
     private final GatewayApiKeyMapper apiKeyMapper;
+    private final ApiKeyCache apiKeyCache;
 
     public AuthResult authenticate(String plaintextKey) {
         if (plaintextKey == null || plaintextKey.isBlank()) {
@@ -21,25 +22,51 @@ public class ApiKeyService {
         }
 
         String hash = ApiKeyGenerator.hash(plaintextKey);
+        ApiKeyCache.CacheEntry cachedEntry = apiKeyCache.lookup(hash);
+        if (cachedEntry.status() == ApiKeyCache.CacheEntry.Status.NEGATIVE) {
+            return AuthResult.failure(ErrorCode.AUTH_INVALID);
+        }
+        if (cachedEntry.status() == ApiKeyCache.CacheEntry.Status.HIT) {
+            return evaluate(cachedEntry.key());
+        }
+
         GatewayApiKey key = apiKeyMapper.selectOne(Wrappers.<GatewayApiKey>lambdaQuery()
                 .eq(GatewayApiKey::getKeyHash, hash)
                 .last("LIMIT 1"));
         if (key == null) {
+            apiKeyCache.putNegative(hash);
             return AuthResult.failure(ErrorCode.AUTH_INVALID);
         }
-        if (!Boolean.TRUE.equals(key.getEnabled())) {
-            return AuthResult.failure(ErrorCode.AUTH_EXPIRED);
-        }
-        if (key.getExpiresAt() != null && key.getExpiresAt().isBefore(LocalDateTime.now())) {
-            return AuthResult.failure(ErrorCode.AUTH_EXPIRED);
-        }
 
+        CachedApiKey cached = toCached(key);
+        apiKeyCache.put(hash, cached);
+        return evaluate(cached);
+    }
+
+    private static AuthResult evaluate(CachedApiKey key) {
+        if (!key.enabled()) {
+            return AuthResult.failure(ErrorCode.AUTH_EXPIRED);
+        }
+        if (key.expiresAt() != null && key.expiresAt().isBefore(LocalDateTime.now())) {
+            return AuthResult.failure(ErrorCode.AUTH_EXPIRED);
+        }
         return AuthResult.success(new ApiKeyPrincipal(
+                key.id(),
+                key.name(),
+                key.keyPrefix(),
+                key.rateLimitQps(),
+                key.rateLimitBurst()));
+    }
+
+    private static CachedApiKey toCached(GatewayApiKey key) {
+        return new CachedApiKey(
                 key.getId(),
                 key.getName(),
                 key.getKeyPrefix(),
+                Boolean.TRUE.equals(key.getEnabled()),
+                key.getExpiresAt(),
                 valueOrDefault(key.getRateLimitQps(), 0),
-                valueOrDefault(key.getRateLimitBurst(), 0)));
+                valueOrDefault(key.getRateLimitBurst(), 0));
     }
 
     private static int valueOrDefault(Integer value, int defaultValue) {

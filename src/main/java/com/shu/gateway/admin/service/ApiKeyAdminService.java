@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.shu.gateway.admin.dto.ApiKeyCreateResponse;
 import com.shu.gateway.admin.dto.ApiKeyRequest;
 import com.shu.gateway.admin.dto.ApiKeyResponse;
+import com.shu.gateway.auth.ApiKeyCacheInvalidator;
 import com.shu.gateway.auth.ApiKeyGenerator;
 import com.shu.gateway.persistence.entity.GatewayApiKey;
 import com.shu.gateway.persistence.mapper.GatewayApiKeyMapper;
@@ -20,6 +21,7 @@ public class ApiKeyAdminService {
 
     private final GatewayApiKeyMapper apiKeyMapper;
     private final ApiKeyGenerator apiKeyGenerator;
+    private final ApiKeyCacheInvalidator apiKeyCacheInvalidator;
 
     public List<ApiKeyResponse> list() {
         return apiKeyMapper.selectList(Wrappers.<GatewayApiKey>lambdaQuery()
@@ -41,6 +43,7 @@ public class ApiKeyAdminService {
         key.setKeyPrefix(generated.prefix());
         apply(key, request, true);
         apiKeyMapper.insert(key);
+        apiKeyCacheInvalidator.invalidateAfterCommit(generated.hash());
         return toCreateResponse(key, generated.plaintext());
     }
 
@@ -50,13 +53,16 @@ public class ApiKeyAdminService {
         apply(key, request, false);
         key.setUpdatedAt(null);
         apiKeyMapper.updateById(key);
+        apiKeyCacheInvalidator.invalidateAfterCommit(key.getKeyHash());
         return toResponse(requireKey(id));
     }
 
     @Transactional
     public void delete(Long id) {
-        requireKey(id);
+        GatewayApiKey key = requireKey(id);
+        String keyHash = key.getKeyHash();
         apiKeyMapper.deleteById(id);
+        apiKeyCacheInvalidator.invalidateAfterCommit(keyHash);
     }
 
     @Transactional
@@ -65,6 +71,7 @@ public class ApiKeyAdminService {
         key.setEnabled(enabled);
         key.setUpdatedAt(null);
         apiKeyMapper.updateById(key);
+        apiKeyCacheInvalidator.invalidateAfterCommit(key.getKeyHash());
         return toResponse(requireKey(id));
     }
 
