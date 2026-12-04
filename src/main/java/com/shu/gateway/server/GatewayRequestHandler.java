@@ -6,12 +6,25 @@ import static io.netty.handler.codec.http.HttpVersion.HTTP_1_1;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 
 import com.shu.gateway.common.ErrorCode;
 import com.shu.gateway.common.JsonUtils;
 import com.shu.gateway.common.RequestIds;
 import com.shu.gateway.config.GatewayProperties;
+import com.shu.gateway.proxy.HeaderSanitizer;
+import com.shu.gateway.proxy.ProxyRequest;
+import com.shu.gateway.proxy.ProxyRequestFactory;
+import com.shu.gateway.proxy.ProxyResponse;
+import com.shu.gateway.proxy.UpstreamClient;
+import com.shu.gateway.proxy.UpstreamException;
+import com.shu.gateway.router.RouteDefinition;
+import com.shu.gateway.router.RouteMatcher;
 import com.shu.gateway.router.RouteRegistry;
+import com.shu.gateway.router.Upstream;
+import com.shu.gateway.router.UpstreamLoadBalancer;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -39,11 +52,24 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
 
     private final GatewayProperties properties;
     private final RouteRegistry routeRegistry;
+    private final RouteMatcher routeMatcher;
+    private final UpstreamLoadBalancer loadBalancer;
+    private final ProxyRequestFactory proxyRequestFactory;
+    private final UpstreamClient upstreamClient;
     private final Instant startedAt = Instant.now();
 
-    public GatewayRequestHandler(GatewayProperties properties, RouteRegistry routeRegistry) {
+    public GatewayRequestHandler(GatewayProperties properties,
+                                 RouteRegistry routeRegistry,
+                                 RouteMatcher routeMatcher,
+                                 UpstreamLoadBalancer loadBalancer,
+                                 ProxyRequestFactory proxyRequestFactory,
+                                 UpstreamClient upstreamClient) {
         this.properties = properties;
         this.routeRegistry = routeRegistry;
+        this.routeMatcher = routeMatcher;
+        this.loadBalancer = loadBalancer;
+        this.proxyRequestFactory = proxyRequestFactory;
+        this.upstreamClient = upstreamClient;
     }
 
     @Override
@@ -70,11 +96,99 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                 return;
             }
 
-            ErrorResponseWriter.write(ctx, ErrorCode.ROUTE_NOT_FOUND,
+            Optional<RouteDefinition> matched = routeMatcher.match(
+                    context.path(), context.method(), routeRegistry.snapshot());
+            if (matched.isEmpty()) {
+                ErrorResponseWriter.write(ctx, ErrorCode.ROUTE_NOT_FOUND,
+                        context.traceId(), HttpUtil.isKeepAlive(request));
+                return;
+            }
+
+            RouteDefinition route = matched.get();
+            Optional<Upstream> selected = loadBalancer.select(route);
+            if (selected.isEmpty()) {
+                ErrorResponseWriter.write(ctx, ErrorCode.UPSTREAM_ERROR,
+                        context.traceId(), HttpUtil.isKeepAlive(request));
+                return;
+            }
+
+            boolean keepAlive = HttpUtil.isKeepAlive(request);
+            ProxyRequest proxyRequest = proxyRequestFactory.create(
+                    context, request, route, selected.get());
+
+            upstreamClient.forward(proxyRequest).whenComplete((response, error) -> {
+                if (error != null) {
+                    handleProxyError(ctx, error, context.traceId(), keepAlive);
+                    return;
+                }
+                writeProxyResponse(ctx, context, route, response, keepAlive);
+            });
+        } catch (RuntimeException e) {
+            log.warn("Gateway request failed [{}]: {}", context.traceId(), e.getMessage());
+            ErrorResponseWriter.write(ctx, ErrorCode.INTERNAL_ERROR,
                     context.traceId(), HttpUtil.isKeepAlive(request));
         } finally {
             MDC.remove(TRACE_ID_KEY);
         }
+    }
+
+    private void handleProxyError(ChannelHandlerContext ctx,
+                                  Throwable error,
+                                  String traceId,
+                                  boolean keepAlive) {
+        Throwable cause = unwrap(error);
+        if (cause instanceof UpstreamException upstreamException) {
+            ErrorResponseWriter.write(ctx, upstreamException.getErrorCode(), traceId, keepAlive);
+            return;
+        }
+        log.warn("Upstream request failed [{}]: {}", traceId, cause.getMessage());
+        ErrorResponseWriter.write(ctx, ErrorCode.UPSTREAM_ERROR, traceId, keepAlive);
+    }
+
+    private void writeProxyResponse(ChannelHandlerContext ctx,
+                                    RequestContext context,
+                                    RouteDefinition route,
+                                    ProxyResponse response,
+                                    boolean keepAlive) {
+        if (!ctx.channel().isActive()) {
+            return;
+        }
+
+        int status = response.status();
+        byte[] body = response.body();
+        boolean bodyForbidden = "HEAD".equalsIgnoreCase(context.method())
+                || status == 204
+                || status == 304;
+        if (bodyForbidden) {
+            body = new byte[0];
+        }
+
+        FullHttpResponse nettyResponse = new DefaultFullHttpResponse(
+                HTTP_1_1,
+                HttpResponseStatus.valueOf(status),
+                Unpooled.wrappedBuffer(body));
+        HeaderSanitizer.sanitizeResponseHeaders(response.headers())
+                .forEach((name, values) ->
+                        values.forEach(value -> nettyResponse.headers().add(name, value)));
+        nettyResponse.headers().set(CONTENT_LENGTH, body.length);
+        nettyResponse.headers().set("X-Request-Id", context.traceId());
+        nettyResponse.headers().set("X-Gateway-Route",
+                route.id() == null ? "-" : route.id().toString());
+
+        HttpUtil.setKeepAlive(nettyResponse, keepAlive);
+        ChannelFuture future = ctx.writeAndFlush(nettyResponse);
+        if (!keepAlive) {
+            future.addListener(ChannelFutureListener.CLOSE);
+        }
+    }
+
+    private static Throwable unwrap(Throwable error) {
+        Throwable current = error;
+        while ((current instanceof CompletionException || current instanceof ExecutionException)
+                && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
     }
 
     private static void writeJson(ChannelHandlerContext ctx,
