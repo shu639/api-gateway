@@ -20,6 +20,10 @@
 - Redis（Lettuce）+ Caffeine
 - Vue 3 + Vite + TypeScript + Element Plus + ECharts
 
+## 文档
+
+- [架构说明](docs/architecture.md)
+
 ## 项目状态
 
 开发中。架构、接口与部署说明将在后续提交中补充。
