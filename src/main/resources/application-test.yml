@@ -1,0 +1,22 @@
+server:
+  port: 0
+
+spring:
+  datasource:
+    url: '${GW_DB_URL:jdbc:mysql://127.0.0.1:3306/api_gateway_test?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&rewriteBatchedStatements=true}'
+    username: ${GW_DB_USERNAME:gateway}
+    password: ${GW_DB_PASSWORD:gateway123}
+  data:
+    redis:
+      database: ${GW_REDIS_DATABASE:15}
+
+gateway:
+  port: 0
+  admin:
+    token: test-admin-token
+  route-refresh:
+    interval-ms: 60000
+
+logging:
+  level:
+    com.shu.gateway: DEBUG
