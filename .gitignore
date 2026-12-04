@@ -1,0 +1,28 @@
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Logs / local data
+logs/
+*.log
+.local/
+
+# Local secrets
+.env
+application-local.yml
+
+# Frontend
+admin-ui/node_modules/
+admin-ui/dist/
+src/main/resources/static/admin/
+
+# OS
+.DS_Store
+Thumbs.db
