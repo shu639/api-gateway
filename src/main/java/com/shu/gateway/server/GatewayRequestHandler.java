@@ -46,6 +46,7 @@ import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
+import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.timeout.IdleStateEvent;
@@ -102,6 +103,14 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
         MDC.put(TRACE_ID_KEY, context.traceId());
         try {
             boolean keepAlive = HttpUtil.isKeepAlive(request);
+
+            if (request.headers().contains(HttpHeaderNames.CONTENT_LENGTH)
+                    && request.headers().contains(HttpHeaderNames.TRANSFER_ENCODING)) {
+                requestRecorder.recordError(context, null, null, ErrorCode.BAD_REQUEST);
+                ErrorResponseWriter.write(ctx, ErrorCode.BAD_REQUEST,
+                        context.traceId(), keepAlive);
+                return;
+            }
 
             if ("/__health".equals(context.path())) {
                 writeJson(ctx, request, HttpResponseStatus.OK,
@@ -301,9 +310,8 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
         }
 
         byte[] body = response.body();
-        boolean bodyForbidden = "HEAD".equalsIgnoreCase(context.method())
-                || status == 204
-                || status == 304;
+        boolean headRequest = "HEAD".equalsIgnoreCase(context.method());
+        boolean bodyForbidden = headRequest || status == 204 || status == 304;
         if (bodyForbidden) {
             body = new byte[0];
         }
@@ -315,7 +323,13 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
         HeaderSanitizer.sanitizeResponseHeaders(response.headers())
                 .forEach((name, values) ->
                         values.forEach(value -> nettyResponse.headers().add(name, value)));
-        nettyResponse.headers().set(CONTENT_LENGTH, body.length);
+        if (status == 204 || status == 304) {
+            nettyResponse.headers().remove(CONTENT_LENGTH);
+        } else if (headRequest) {
+            nettyResponse.headers().set(CONTENT_LENGTH, upstreamBytes);
+        } else {
+            nettyResponse.headers().set(CONTENT_LENGTH, body.length);
+        }
         nettyResponse.headers().set("X-Request-Id", context.traceId());
         nettyResponse.headers().set("X-Gateway-Route",
                 route.id() == null ? "-" : route.id().toString());
