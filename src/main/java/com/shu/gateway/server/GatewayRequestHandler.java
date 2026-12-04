@@ -11,6 +11,7 @@ import com.shu.gateway.common.ErrorCode;
 import com.shu.gateway.common.JsonUtils;
 import com.shu.gateway.common.RequestIds;
 import com.shu.gateway.config.GatewayProperties;
+import com.shu.gateway.router.RouteRegistry;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -37,10 +38,12 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
     private static final String TRACE_ID_KEY = "traceId";
 
     private final GatewayProperties properties;
+    private final RouteRegistry routeRegistry;
     private final Instant startedAt = Instant.now();
 
-    public GatewayRequestHandler(GatewayProperties properties) {
+    public GatewayRequestHandler(GatewayProperties properties, RouteRegistry routeRegistry) {
         this.properties = properties;
+        this.routeRegistry = routeRegistry;
     }
 
     @Override
@@ -57,6 +60,11 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
                 return;
             }
             if ("/__ready".equals(context.path())) {
+                if (!routeRegistry.isLoaded()) {
+                    ErrorResponseWriter.write(ctx, ErrorCode.GATEWAY_NOT_READY,
+                            context.traceId(), HttpUtil.isKeepAlive(request));
+                    return;
+                }
                 writeJson(ctx, request, HttpResponseStatus.OK,
                         new ReadyResponse("READY"), context.traceId());
                 return;

@@ -13,6 +13,7 @@ public enum ErrorCode {
     INTERNAL_ERROR(500, "Internal gateway error"),
     UPSTREAM_ERROR(502, "Upstream request failed"),
     CIRCUIT_OPEN(503, "Circuit breaker is open"),
+    GATEWAY_NOT_READY(503, "Gateway is not ready"),
     GATEWAY_OVERLOADED(503, "Gateway overloaded"),
     UPSTREAM_TIMEOUT(504, "Upstream request timed out");
 
