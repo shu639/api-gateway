@@ -3,6 +3,7 @@ package com.shu.gateway.persistence.entity;
 import java.time.LocalDateTime;
 
 import com.baomidou.mybatisplus.annotation.FieldFill;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -20,7 +21,10 @@ public class GatewayApiKey {
     private String keyPrefix;
     private String name;
     private Boolean enabled;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime expiresAt;
+
     private Integer rateLimitQps;
     private Integer rateLimitBurst;
 
