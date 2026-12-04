@@ -13,6 +13,7 @@ import com.shu.gateway.persistence.entity.GatewayRoute;
 import com.shu.gateway.persistence.entity.GatewayUpstream;
 import com.shu.gateway.persistence.mapper.GatewayRouteMapper;
 import com.shu.gateway.persistence.mapper.GatewayUpstreamMapper;
+import com.shu.gateway.router.RouteRefreshService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +24,7 @@ public class RouteAdminService {
 
     private final GatewayRouteMapper routeMapper;
     private final GatewayUpstreamMapper upstreamMapper;
+    private final RouteRefreshService routeRefreshService;
 
     public List<RouteResponse> list() {
         List<GatewayRoute> routes = routeMapper.selectList(
@@ -49,6 +51,7 @@ public class RouteAdminService {
         apply(route, request);
         routeMapper.insert(route);
         insertUpstreams(route.getId(), upstreams);
+        routeRefreshService.refreshAfterCommit();
         return toResponse(route, upstreams);
     }
 
@@ -62,6 +65,7 @@ public class RouteAdminService {
                 .eq(GatewayUpstream::getRouteId, id));
         insertUpstreams(id, upstreams);
         GatewayRoute updated = requireRoute(id);
+        routeRefreshService.refreshAfterCommit();
         return toResponse(updated, upstreams);
     }
 
@@ -71,6 +75,7 @@ public class RouteAdminService {
         upstreamMapper.delete(Wrappers.<GatewayUpstream>lambdaQuery()
                 .eq(GatewayUpstream::getRouteId, id));
         routeMapper.deleteById(id);
+        routeRefreshService.refreshAfterCommit();
     }
 
     @Transactional
@@ -78,6 +83,7 @@ public class RouteAdminService {
         GatewayRoute route = requireRoute(id);
         route.setEnabled(enabled);
         routeMapper.updateById(route);
+        routeRefreshService.refreshAfterCommit();
         return toResponse(requireRoute(id), upstreamsOf(id));
     }
 
