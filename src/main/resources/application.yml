@@ -62,6 +62,7 @@ gateway:
     max-in-flight: 1000
     idle-timeout-seconds: 60
     retry-enabled: false
+    trust-forwarded-headers: false
   logging:
     queue-capacity: 16384
     batch-size: 200

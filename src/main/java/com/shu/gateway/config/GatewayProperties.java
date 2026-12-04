@@ -44,6 +44,7 @@ public class GatewayProperties {
         private int maxInFlight = 1000;
         private int idleTimeoutSeconds = 60;
         private boolean retryEnabled = false;
+        private boolean trustForwardedHeaders = false;
     }
 
     @Data
