@@ -154,8 +154,14 @@ function resizeChart() {
 
 onMounted(async () => {
   await nextTick()
-  await load()
-  timer = window.setInterval(load, 5000)
+  try {
+    await load()
+  } catch {
+    // The HTTP interceptor already reports the error to the user.
+  }
+  timer = window.setInterval(() => {
+    load().catch(() => undefined)
+  }, 5000)
   window.addEventListener('resize', resizeChart)
 })
 

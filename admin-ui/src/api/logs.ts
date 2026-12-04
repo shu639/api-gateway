@@ -12,8 +12,13 @@ export interface LogQuery {
 }
 
 export async function queryAccessLogs(query: LogQuery): Promise<PageResult<AccessLog>> {
+  const params = {
+    ...query,
+    from: query.from || undefined,
+    to: query.to || undefined
+  }
   const response = await http.get<ApiResponse<PageResult<AccessLog>>>('/logs', {
-    params: query
+    params
   })
   return response.data.data
 }
