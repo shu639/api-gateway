@@ -15,7 +15,9 @@ public record RequestContext(
         String method,
         String path,
         String query,
-        Instant receivedAt) {
+        Instant receivedAt,
+        long startNanos,
+        int requestBytes) {
 
     private static final Pattern SAFE_IP = Pattern.compile("^[0-9a-fA-F:.%]{3,64}$");
 
@@ -33,7 +35,9 @@ public record RequestContext(
                 request.method().name(),
                 decoder.path(),
                 decoder.rawQuery(),
-                Instant.now());
+                Instant.now(),
+                System.nanoTime(),
+                request.content().readableBytes());
     }
 
     private static String remoteAddress(ChannelHandlerContext ctx) {
