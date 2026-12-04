@@ -65,6 +65,10 @@ public class MetricsCollector {
         return completed;
     }
 
+    public void reset() {
+        metrics.clear();
+    }
+
     private static final class RouteMetrics {
 
         private final ConcurrentHashMap<Long, MinuteBucket> minutes = new ConcurrentHashMap<>();
