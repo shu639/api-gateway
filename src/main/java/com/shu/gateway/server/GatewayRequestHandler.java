@@ -115,14 +115,11 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
             boolean keepAlive = HttpUtil.isKeepAlive(request);
             ProxyRequest proxyRequest = proxyRequestFactory.create(
                     context, request, route, selected.get());
+            boolean retryAllowed = properties.getProxy().isRetryEnabled()
+                    && route.retryCount() > 0
+                    && isIdempotent(context.method());
 
-            upstreamClient.forward(proxyRequest).whenComplete((response, error) -> {
-                if (error != null) {
-                    handleProxyError(ctx, error, context.traceId(), keepAlive);
-                    return;
-                }
-                writeProxyResponse(ctx, context, route, response, keepAlive);
-            });
+            forwardWithRetry(ctx, context, route, keepAlive, proxyRequest, 1, retryAllowed);
         } catch (RuntimeException e) {
             log.warn("Gateway request failed [{}]: {}", context.traceId(), e.getMessage());
             ErrorResponseWriter.write(ctx, ErrorCode.INTERNAL_ERROR,
@@ -130,6 +127,46 @@ public class GatewayRequestHandler extends SimpleChannelInboundHandler<FullHttpR
         } finally {
             MDC.remove(TRACE_ID_KEY);
         }
+    }
+
+    private void forwardWithRetry(ChannelHandlerContext ctx,
+                                  RequestContext context,
+                                  RouteDefinition route,
+                                  boolean keepAlive,
+                                  ProxyRequest currentRequest,
+                                  int attempt,
+                                  boolean retryAllowed) {
+        upstreamClient.forward(currentRequest).whenComplete((response, error) -> {
+            if (error == null) {
+                writeProxyResponse(ctx, context, route, response, keepAlive);
+                return;
+            }
+
+            Throwable cause = unwrap(error);
+            if (retryAllowed
+                    && attempt <= route.retryCount()
+                    && cause instanceof UpstreamException upstreamException
+                    && upstreamException.isRetryable()) {
+                Optional<Upstream> next = loadBalancer.select(route);
+                if (next.isPresent()) {
+                    ProxyRequest retryRequest = proxyRequestFactory.withUpstream(
+                            currentRequest, route, next.get(), context);
+                    log.debug("Retrying upstream request [{}] attempt {}",
+                            context.traceId(), attempt + 1);
+                    forwardWithRetry(ctx, context, route, keepAlive,
+                            retryRequest, attempt + 1, true);
+                    return;
+                }
+            }
+
+            handleProxyError(ctx, cause, context.traceId(), keepAlive);
+        });
+    }
+
+    private static boolean isIdempotent(String method) {
+        return "GET".equalsIgnoreCase(method)
+                || "HEAD".equalsIgnoreCase(method)
+                || "OPTIONS".equalsIgnoreCase(method);
     }
 
     private void handleProxyError(ChannelHandlerContext ctx,

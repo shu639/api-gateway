@@ -40,6 +40,17 @@ public class ProxyRequestFactory {
         return new ProxyRequest(context.method(), url, headers, body, route.timeoutMs());
     }
 
+    public ProxyRequest withUpstream(ProxyRequest base,
+                                     RouteDefinition route,
+                                     Upstream upstream,
+                                     RequestContext context) {
+        String url = pathRewriter.buildUpstreamUrl(
+                upstream.url(), route.stripPrefix(), context.path(), context.query());
+        Map<String, List<String>> headers = new java.util.LinkedHashMap<>(base.headers());
+        headers.put("Host", List.of(authority(upstream.url())));
+        return new ProxyRequest(base.method(), url, headers, base.body(), base.timeoutMs());
+    }
+
     private static String authority(String url) {
         try {
             String authority = URI.create(url).getRawAuthority();
