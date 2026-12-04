@@ -60,6 +60,7 @@ gateway:
     max-request-bytes: 2097152
     max-response-bytes: 10485760
     max-in-flight: 1000
+    idle-timeout-seconds: 60
     retry-enabled: false
   logging:
     queue-capacity: 16384

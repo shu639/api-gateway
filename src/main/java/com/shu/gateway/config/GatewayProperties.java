@@ -42,6 +42,7 @@ public class GatewayProperties {
         private int maxRequestBytes = 2 * 1024 * 1024;
         private int maxResponseBytes = 10 * 1024 * 1024;
         private int maxInFlight = 1000;
+        private int idleTimeoutSeconds = 60;
         private boolean retryEnabled = false;
     }
 
